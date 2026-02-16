@@ -1,0 +1,144 @@
+---
+# ===== 1. Create the VM =====
+- name: "Create VM {{ vm_name }} (VMID {{ vm_id }})"
+  community.general.proxmox_kvm:
+    api_host: "{{ proxmox_api_host }}"
+    api_user: "{{ proxmox_api_user }}"
+    api_token_id: "{{ proxmox_api_token_id }}"
+    api_token_secret: "{{ proxmox_api_token_secret }}"
+    validate_certs: false
+    node: "{{ proxmox_node }}"
+    name: "{{ vm_name }}"
+    vmid: "{{ vm_id }}"
+    memory: "{{ vm_memory }}"
+    cores: "{{ vm_cores }}"
+    cpu: host
+    scsihw: virtio-scsi-pci
+    net:
+      net0: "virtio,bridge=vmbr0"
+    agent: true
+    state: present
+  delegate_to: localhost
+
+# ===== 2. Import Talos disk =====
+- name: "Import Talos disk and configure boot ({{ vm_name }})"
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      if [ ! -f /tmp/talos-{{ talos_version }}.qcow2 ]; then
+        wget -q "{{ talos_image_url }}" -O /tmp/talos-{{ talos_version }}.qcow2
+      fi
+      cp /tmp/talos-{{ talos_version }}.qcow2 /tmp/talos-{{ vm_id }}.qcow2
+      qemu-img resize /tmp/talos-{{ vm_id }}.qcow2 {{ vm_disk_size }}
+      qm importdisk {{ vm_id }} /tmp/talos-{{ vm_id }}.qcow2 local-lvm
+      qm set {{ vm_id }} --virtio0 local-lvm:vm-{{ vm_id }}-disk-0 --boot order=virtio0
+      qm set {{ vm_id }} --delete args 2>/dev/null || true
+      rm -f /tmp/talos-{{ vm_id }}.qcow2
+  delegate_to: proxmox
+
+# ===== 3. Generate Talos config with static IP =====
+- name: "Create network patch for {{ vm_name }}"
+  ansible.builtin.copy:
+    content: |
+      machine:
+        network:
+          interfaces:
+            - deviceSelector:
+                driver: virtio_net
+              addresses:
+                - {{ vm_ip }}/{{ network_prefix }}
+              routes:
+                - network: 0.0.0.0/0
+                  gateway: {{ network_gateway }}
+          nameservers: {{ network_nameservers | to_json }}
+    dest: "/tmp/talos-patch-{{ vm_id }}.yaml"
+  delegate_to: localhost
+
+- name: "Generate patched {{ vm_role }} config for {{ vm_name }}"
+  ansible.builtin.command:
+    cmd: >
+      talosctl machineconfig patch secrets/{{ vm_role }}.yaml
+      --patch @/tmp/talos-patch-{{ vm_id }}.yaml
+      --output /tmp/talos-config-{{ vm_id }}.yaml
+  delegate_to: localhost
+
+# ===== 4. Create nocloud ISO =====
+- name: "Install genisoimage if missing"
+  ansible.builtin.apt:
+    name: genisoimage
+    state: present
+  delegate_to: proxmox
+  become: true
+
+- name: "Prepare nocloud directory"
+  ansible.builtin.file:
+    path: "/tmp/nocloud-{{ vm_id }}"
+    state: directory
+  delegate_to: proxmox
+
+- name: "Copy Talos config to Proxmox"
+  ansible.builtin.copy:
+    src: "/tmp/talos-config-{{ vm_id }}.yaml"
+    dest: "/tmp/nocloud-{{ vm_id }}/user-data"
+  delegate_to: proxmox
+
+- name: "Create meta-data"
+  ansible.builtin.copy:
+    content: "instance-id: {{ vm_name }}\n"
+    dest: "/tmp/nocloud-{{ vm_id }}/meta-data"
+  delegate_to: proxmox
+
+- name: "Generate nocloud ISO"
+  ansible.builtin.command:
+    cmd: >
+      genisoimage
+      -output /var/lib/vz/template/iso/nocloud-{{ vm_id }}.iso
+      -volid cidata -joliet -rock
+      /tmp/nocloud-{{ vm_id }}/
+  delegate_to: proxmox
+
+- name: "Attach nocloud ISO to the VM"
+  ansible.builtin.command:
+    cmd: "qm set {{ vm_id }} --ide2 local:iso/nocloud-{{ vm_id }}.iso,media=cdrom"
+  delegate_to: proxmox
+
+# ===== 5. Start the VM =====
+- name: "Start {{ vm_name }}"
+  community.general.proxmox_kvm:
+    api_host: "{{ proxmox_api_host }}"
+    api_user: "{{ proxmox_api_user }}"
+    api_token_id: "{{ proxmox_api_token_id }}"
+    api_token_secret: "{{ proxmox_api_token_secret }}"
+    validate_certs: false
+    node: "{{ proxmox_node }}"
+    vmid: "{{ vm_id }}"
+    state: started
+  delegate_to: localhost
+
+# ===== 6. Wait for Talos to be ready on the STATIC IP =====
+# The VM boots with DHCP, reads the nocloud config, installs itself, and reboots.
+# On reboot it takes the static IP, so wait_for only succeeds
+# once the installation is complete.
+- name: "Wait for Talos to be ready on {{ vm_ip }} (install + reboot)"
+  ansible.builtin.wait_for:
+    host: "{{ vm_ip }}"
+    port: 50000
+    timeout: 600
+    delay: 30
+  delegate_to: localhost
+
+# ===== 7. Cleanup =====
+- name: "Clean up temporary files"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/tmp/talos-patch-{{ vm_id }}.yaml"
+    - "/tmp/talos-config-{{ vm_id }}.yaml"
+  delegate_to: localhost
+
+- name: "Clean up temporary files on Proxmox"
+  ansible.builtin.file:
+    path: "/tmp/nocloud-{{ vm_id }}"
+    state: absent
+  delegate_to: proxmox

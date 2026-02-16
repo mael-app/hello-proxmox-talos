@@ -1,0 +1,148 @@
+---
+# Deploys the full cluster: 1 control plane + 2 workers
+#
+# Usage: ansible-playbook deploy-cluster.yml -e @credentials.yml
+#
+# Prerequisites:
+#   - talosctl installed locally
+#   - kubectl installed locally
+#   - SSH configured to the Proxmox host (ssh-copy-id root@<proxmox_ip>)
+#   - Proxmox API token created (see setup-proxmox.yml)
+#   - credentials.yml filled in (cp credentials.yml.example credentials.yml)
+#
+- name: Talos cluster deployment (1 CP + 2 Workers)
+  hosts: localhost
+  gather_facts: false
+
+  vars_files:
+    - credentials.yml
+
+  pre_tasks:
+    - name: "Check that talosctl is installed"
+      ansible.builtin.command: talosctl version --client
+      changed_when: false
+
+    - name: "Create the secrets/ directory"
+      ansible.builtin.file:
+        path: secrets
+        state: directory
+        mode: "0700"
+
+    - name: "Check for existing Talos configs"
+      ansible.builtin.stat:
+        path: "secrets/{{ item }}.yaml"
+      loop:
+        - controlplane
+        - worker
+      register: talos_configs
+
+    - name: "Generate Talos configs if missing"
+      ansible.builtin.command:
+        cmd: >
+          talosctl gen config {{ cluster_name }} {{ controlplane_endpoint }}
+          --output secrets/ --force
+      when: talos_configs.results | selectattr('stat.exists', 'equalto', false) | list | length > 0
+
+  tasks:
+    # ===== CONTROL PLANE =====
+    - name: "Deploy the Control Plane"
+      ansible.builtin.include_role:
+        name: talos_vm
+      vars:
+        vm_state: present
+        vm_id: "{{ controlplane_specs.vmid }}"
+        vm_name: "{{ controlplane_specs.name }}"
+        vm_ip: "{{ controlplane_specs.ip }}"
+        vm_cores: "{{ controlplane_specs.cores }}"
+        vm_memory: "{{ controlplane_specs.memory }}"
+        vm_disk_size: "{{ controlplane_specs.disk_size }}"
+        vm_role: controlplane
+
+    # The role already waits for port 50000 to respond on the static IP.
+    # Here we wait a bit longer for etcd to be ready for bootstrapping.
+    - name: "Wait for the Control Plane to stabilize"
+      ansible.builtin.command:
+        cmd: >
+          talosctl service etcd
+          --talosconfig secrets/talosconfig
+          --nodes {{ controlplane_specs.ip }}
+          --endpoints {{ controlplane_specs.ip }}
+      register: etcd_check
+      until: etcd_check.rc == 0
+      retries: 30
+      delay: 10
+      changed_when: false
+      ignore_errors: true
+
+    - name: "Bootstrap the cluster"
+      ansible.builtin.command:
+        cmd: >
+          talosctl bootstrap
+          --talosconfig secrets/talosconfig
+          --nodes {{ controlplane_specs.ip }}
+          --endpoints {{ controlplane_specs.ip }}
+      register: bootstrap_result
+      until: bootstrap_result.rc == 0 or 'AlreadyExists' in (bootstrap_result.stderr | default(''))
+      retries: 10
+      delay: 15
+      failed_when:
+        - bootstrap_result.rc != 0
+        - "'AlreadyExists' not in (bootstrap_result.stderr | default(''))"
+
+    - name: "Wait for the Kubernetes API to be ready"
+      ansible.builtin.wait_for:
+        host: "{{ controlplane_specs.ip }}"
+        port: 6443
+        timeout: 600
+
+    - name: "Retrieve the kubeconfig"
+      ansible.builtin.command:
+        cmd: >
+          talosctl kubeconfig secrets/kubeconfig
+          --talosconfig secrets/talosconfig
+          --nodes {{ controlplane_specs.ip }}
+          --endpoints {{ controlplane_specs.ip }}
+          --force
+
+    # ===== WORKERS =====
+    - name: "Deploy the Workers"
+      ansible.builtin.include_role:
+        name: talos_vm
+      vars:
+        vm_state: present
+        vm_id: "{{ item.vmid }}"
+        vm_name: "{{ item.name }}"
+        vm_ip: "{{ item.ip }}"
+        vm_cores: "{{ worker_defaults.cores }}"
+        vm_memory: "{{ worker_defaults.memory }}"
+        vm_disk_size: "{{ worker_defaults.disk_size }}"
+        vm_role: worker
+      loop: "{{ workers }}"
+
+    # ===== VERIFICATION =====
+    - name: "Wait for all nodes to be Ready"
+      ansible.builtin.command:
+        cmd: kubectl get nodes --kubeconfig secrets/kubeconfig --no-headers
+      register: nodes_check
+      until:
+        - nodes_check.rc == 0
+        - nodes_check.stdout_lines | length == (1 + workers | length)
+      retries: 30
+      delay: 15
+      changed_when: false
+
+  post_tasks:
+    - name: "Deployed cluster summary"
+      ansible.builtin.debug:
+        msg: |
+          Cluster "{{ cluster_name }}" deployed!
+
+          Control Plane: {{ controlplane_specs.name }} ({{ controlplane_specs.ip }})
+          Workers:
+          {% for w in workers %}
+            - {{ w.name }} ({{ w.ip }})
+          {% endfor %}
+
+          Usage:
+            export KUBECONFIG={{ playbook_dir }}/secrets/kubeconfig
+            kubectl get nodes

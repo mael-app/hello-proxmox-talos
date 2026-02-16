@@ -1,0 +1,77 @@
+---
+# Removes a worker from the cluster
+# Usage:
+#   ansible-playbook playbooks/remove-worker.yml -e @credentials.yml \
+#     -e worker_vmid=203 \
+#     -e worker_ip=192.168.1.35
+#
+# Optional: -e drain=true to drain the node before removal
+#
+- name: Remove a Talos Worker
+  hosts: localhost
+  gather_facts: false
+
+  vars_files:
+    - ../credentials.yml
+
+  vars:
+    drain: true
+
+  pre_tasks:
+    - name: "Check required parameters"
+      ansible.builtin.assert:
+        that:
+          - worker_vmid is defined
+          - worker_ip is defined
+        fail_msg: |
+          Missing parameters. Usage:
+            ansible-playbook playbooks/remove-worker.yml -e @credentials.yml \
+              -e worker_vmid=203 \
+              -e worker_ip=192.168.1.35
+
+  tasks:
+    - name: "Drain the Kubernetes node"
+      ansible.builtin.command:
+        cmd: >
+          kubectl drain {{ worker_ip }}
+          --kubeconfig secrets/kubeconfig
+          --ignore-daemonsets
+          --delete-emptydir-data
+          --force
+          --timeout=120s
+      when: drain | bool
+      ignore_errors: true
+
+    - name: "Reset the Talos node"
+      ansible.builtin.command:
+        cmd: >
+          talosctl reset
+          --talosconfig secrets/talosconfig
+          --nodes {{ worker_ip }}
+          --endpoints {{ controlplane_specs.ip }}
+          --graceful=false
+      ignore_errors: true
+
+    - name: "Delete the Kubernetes node"
+      ansible.builtin.command:
+        cmd: >
+          kubectl delete node {{ worker_ip }}
+          --kubeconfig secrets/kubeconfig
+      ignore_errors: true
+
+    - name: "Destroy the VM"
+      ansible.builtin.include_role:
+        name: talos_vm
+      vars:
+        vm_state: absent
+        vm_id: "{{ worker_vmid }}"
+
+  post_tasks:
+    - name: "Worker removed"
+      ansible.builtin.debug:
+        msg: |
+          Worker VMID {{ worker_vmid }} ({{ worker_ip }}) removed from the cluster.
+
+          Verify:
+            export KUBECONFIG={{ playbook_dir }}/../secrets/kubeconfig
+            kubectl get nodes

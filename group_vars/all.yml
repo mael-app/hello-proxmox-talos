@@ -1,0 +1,48 @@
+# ============================
+# Talos cluster configuration
+# ============================
+
+talos_version: "v1.12.4"
+talos_image_id: "e3fab82b561b5e559cdf1c0b1e5950c0e52700b9208a2cfaa5b18454796f3a7e"
+talos_image_url: "https://factory.talos.dev/image/{{ talos_image_id }}/{{ talos_version }}/nocloud-amd64.qcow2"
+
+cluster_name: "homelab-cluster"
+controlplane_endpoint: "https://192.168.1.32:6443"
+
+# ============================
+# Network
+# ============================
+
+network_gateway: "192.168.1.254"
+network_prefix: 24
+network_nameservers:
+  - "1.1.1.1"
+  - "8.8.8.8"
+
+# ============================
+# VM specs
+# Dell PowerEdge T330 — 32GB RAM, 4 cores Xeon E3-1220 v5, 500GB SSD
+# Budget: ~4GB for Proxmox, the rest for VMs
+# ============================
+
+controlplane_specs:
+  cores: 2
+  memory: 4096      # 4 GB
+  disk_size: "20G"
+  vmid: 100
+  name: "talos-cp-1"
+  ip: "192.168.1.32"
+
+worker_defaults:
+  cores: 2
+  memory: 12288     # 12 GB
+  disk_size: "100G"
+
+# List of workers for the initial cluster
+workers:
+  - vmid: 201
+    name: "talos-worker-1"
+    ip: "192.168.1.33"
+  - vmid: 202
+    name: "talos-worker-2"
+    ip: "192.168.1.34"

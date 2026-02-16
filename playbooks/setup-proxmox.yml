@@ -1,0 +1,86 @@
+---
+# Prepares a freshly installed Proxmox for Talos deployment.
+# Run this ONCE after a fresh Proxmox installation.
+#
+# Usage: ansible-playbook playbooks/setup-proxmox.yml -e proxmox_password=<your_root_password>
+#
+# This playbook:
+#   1. Creates a dedicated user and an API token for Ansible
+#   2. Installs genisoimage (required for nocloud ISOs)
+#   3. Creates the ISO directory if missing
+#
+# After running, note the displayed token and put it in credentials.yml
+#
+- name: Initial Proxmox setup
+  hosts: proxmox
+  gather_facts: false
+
+  vars:
+    proxmox_api_host: "{{ ansible_host }}"
+    proxmox_password: ""  # Passed via -e
+    api_user: "mael@pam"
+    api_token_id: "ansible"
+
+  pre_tasks:
+    - name: "Check that the Proxmox password is provided"
+      ansible.builtin.assert:
+        that: proxmox_password | length > 0
+        fail_msg: "Usage: ansible-playbook playbooks/setup-proxmox.yml -e proxmox_password=<your_password>"
+      delegate_to: localhost
+
+  tasks:
+    - name: "Install dependencies"
+      ansible.builtin.apt:
+        name:
+          - genisoimage
+          - python3-proxmoxer
+        state: present
+        update_cache: true
+
+    - name: "Create the ISO directory"
+      ansible.builtin.file:
+        path: /var/lib/vz/template/iso
+        state: directory
+        mode: "0755"
+
+    - name: "Create the API token via pvesh"
+      ansible.builtin.command:
+        cmd: >
+          pvesh create /access/users/{{ api_user }}/token/{{ api_token_id }}
+          --privsep 0
+      register: token_result
+      failed_when:
+        - token_result.rc != 0
+        - "'already exists' not in (token_result.stderr | default(''))"
+
+    - name: "Grant VM permissions to the token"
+      ansible.builtin.command:
+        cmd: >
+          pvesh set /access/acl
+          --path /
+          --users {{ api_user }}
+          --roles Administrator
+      changed_when: true
+
+  post_tasks:
+    - name: "Result"
+      ansible.builtin.debug:
+        msg: |
+          Proxmox ready!
+
+          {% if token_result.stdout is defined and token_result.stdout | length > 0 %}
+          API token created. Put these values in credentials.yml:
+            proxmox_api_user: "{{ api_user }}"
+            proxmox_api_token_id: "{{ api_token_id }}"
+            proxmox_api_token_secret: <the secret displayed above>
+
+          Token creation output:
+          {{ token_result.stdout }}
+          {% else %}
+          The token "{{ api_token_id }}" already existed for {{ api_user }}.
+          If you lost the secret, delete it and rerun:
+            pvesh delete /access/users/{{ api_user }}/token/{{ api_token_id }}
+          {% endif %}
+
+          Next step:
+            ansible-playbook deploy-cluster.yml -e @credentials.yml

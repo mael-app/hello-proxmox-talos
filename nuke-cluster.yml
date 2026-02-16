@@ -1,0 +1,52 @@
+---
+# Destroys the ENTIRE cluster: workers + control plane + generated files
+#
+# Usage: ansible-playbook nuke-cluster.yml -e @credentials.yml
+#
+- name: Full destruction of the Talos cluster
+  hosts: localhost
+  gather_facts: false
+
+  vars_files:
+    - credentials.yml
+
+  tasks:
+    # ===== WORKERS =====
+    - name: "Destroy the Workers"
+      ansible.builtin.include_role:
+        name: talos_vm
+      vars:
+        vm_state: absent
+        vm_id: "{{ item.vmid }}"
+      loop: "{{ workers }}"
+      ignore_errors: true
+
+    # ===== CONTROL PLANE =====
+    - name: "Destroy the Control Plane"
+      ansible.builtin.include_role:
+        name: talos_vm
+      vars:
+        vm_state: absent
+        vm_id: "{{ controlplane_specs.vmid }}"
+      ignore_errors: true
+
+    # ===== LOCAL CLEANUP =====
+    - name: "Delete generated secrets"
+      ansible.builtin.file:
+        path: secrets
+        state: absent
+
+    # ===== PROXMOX CLEANUP =====
+    - name: "Delete the cached Talos image"
+      ansible.builtin.file:
+        path: "/tmp/talos-{{ talos_version }}.qcow2"
+        state: absent
+      delegate_to: proxmox
+
+  post_tasks:
+    - name: "Nuke complete"
+      ansible.builtin.debug:
+        msg: |
+          Cluster "{{ cluster_name }}" entirely destroyed.
+          The secrets/ directory has been cleared.
+          Ready for redeployment: ansible-playbook deploy-cluster.yml -e @credentials.yml

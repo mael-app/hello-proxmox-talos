@@ -1,0 +1,6 @@
+all:
+  hosts:
+    proxmox:
+      ansible_host: "{{ proxmox_api_host }}"
+      ansible_user: "{{ proxmox_ssh_user }}"
+      ansible_port: 22

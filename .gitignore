@@ -1,0 +1,9 @@
+# Secrets Proxmox / Talos
+credentials.yml
+secrets/
+
+# Ansible
+*.retry
+
+# OS
+.DS_Store

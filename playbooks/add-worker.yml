@@ -1,0 +1,58 @@
+---
+# Adds a worker to the existing cluster
+# Usage:
+#   ansible-playbook playbooks/add-worker.yml -e @credentials.yml \
+#     -e worker_vmid=203 \
+#     -e worker_name=talos-worker-3 \
+#     -e worker_ip=192.168.1.35
+#
+- name: Add a Talos Worker
+  hosts: localhost
+  gather_facts: false
+
+  vars_files:
+    - ../credentials.yml
+
+  pre_tasks:
+    - name: "Check required parameters"
+      ansible.builtin.assert:
+        that:
+          - worker_vmid is defined
+          - worker_name is defined
+          - worker_ip is defined
+        fail_msg: |
+          Missing parameters. Usage:
+            ansible-playbook playbooks/add-worker.yml -e @credentials.yml \
+              -e worker_vmid=203 \
+              -e worker_name=talos-worker-3 \
+              -e worker_ip=192.168.1.35
+
+    - name: "Check that the worker config exists"
+      ansible.builtin.stat:
+        path: secrets/worker.yaml
+      register: worker_config
+      failed_when: not worker_config.stat.exists
+
+  tasks:
+    - name: "Deploy worker {{ worker_name }}"
+      ansible.builtin.include_role:
+        name: talos_vm
+      vars:
+        vm_state: present
+        vm_id: "{{ worker_vmid }}"
+        vm_name: "{{ worker_name }}"
+        vm_ip: "{{ worker_ip }}"
+        vm_cores: "{{ worker_defaults.cores }}"
+        vm_memory: "{{ worker_defaults.memory }}"
+        vm_disk_size: "{{ worker_defaults.disk_size }}"
+        vm_role: worker
+
+  post_tasks:
+    - name: "Worker added"
+      ansible.builtin.debug:
+        msg: |
+          Worker "{{ worker_name }}" ({{ worker_ip }}, VMID {{ worker_vmid }}) added to the cluster.
+
+          Verify:
+            export KUBECONFIG={{ playbook_dir }}/../secrets/kubeconfig
+            kubectl get nodes

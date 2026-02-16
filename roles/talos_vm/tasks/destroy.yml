@@ -1,0 +1,27 @@
+---
+- name: "Stop and delete VM {{ vm_id }}"
+  community.general.proxmox_kvm:
+    api_host: "{{ proxmox_api_host }}"
+    api_user: "{{ proxmox_api_user }}"
+    api_token_id: "{{ proxmox_api_token_id }}"
+    api_token_secret: "{{ proxmox_api_token_secret }}"
+    validate_certs: false
+    node: "{{ proxmox_node }}"
+    vmid: "{{ vm_id }}"
+    state: absent
+    force: true
+    purge: true
+  delegate_to: localhost
+  register: api_result
+
+- name: "Fallback deletion via SSH (if the API did nothing)"
+  ansible.builtin.command:
+    cmd: "qm destroy {{ vm_id }} --purge"
+  delegate_to: proxmox
+  when: not api_result.changed
+
+- name: "Clean up nocloud ISO"
+  ansible.builtin.file:
+    path: "/var/lib/vz/template/iso/nocloud-{{ vm_id }}.iso"
+    state: absent
+  delegate_to: proxmox
