@@ -1,0 +1,37 @@
+deployment:
+  replicas: 1
+
+ingressRoute:
+  dashboard:
+    enabled: true
+    matchRule: Host(`traefik.justmael.me`)
+    entryPoints:
+      - web
+    middlewares:
+      - name: dashboard-auth
+
+providers:
+  kubernetesCRD:
+    enabled: true
+    allowCrossNamespace: true
+  kubernetesIngress:
+    enabled: true
+
+ports:
+  web:
+    port: 8000
+    exposedPort: 80
+    protocol: TCP
+  websecure:
+    port: 8443
+    exposedPort: 443
+    protocol: TCP
+
+service:
+  type: ClusterIP
+
+logs:
+  general:
+    level: INFO
+  access:
+    enabled: true

@@ -19,12 +19,6 @@ network_nameservers:
   - "1.1.1.1"
   - "8.8.8.8"
 
-# ============================
-# VM specs
-# Dell PowerEdge T330 — 32GB RAM, 4 cores Xeon E3-1220 v5, 500GB SSD
-# Budget: ~4GB for Proxmox, the rest for VMs
-# ============================
-
 controlplane_specs:
   cores: 2
   memory: 4096      # 4 GB

@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cloudflared-config
+  namespace: cloudflared
+data:
+  config.yaml: |
+    tunnel: 821573bf-098d-49d9-a3d3-0b80a741b137
+    credentials-file: /etc/cloudflared/credentials.json
+    no-autoupdate: true
+    ingress:
+      - hostname: k8s.justmael.me
+        service: https://192.168.1.32:6443
+        originRequest:
+          noTLSVerify: true
+      - hostname: "*.justmael.me"
+        service: http://traefik.traefik.svc.cluster.local:80
+      - service: http_status:404

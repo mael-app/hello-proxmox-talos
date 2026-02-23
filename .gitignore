@@ -1,9 +1,13 @@
-# Secrets Proxmox / Talos
-credentials.yml
-secrets/
+# Proxmox / Talos secrets
+proxmox/credentials.yml
+proxmox/secrets/
 
 # Ansible
 *.retry
+
+# Kubernetes secrets (actual secret manifests, not .example)
+k8s/**/secret.yaml
+k8s/**/secret-*.yaml
 
 # OS
 .DS_Store
